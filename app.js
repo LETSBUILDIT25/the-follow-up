@@ -31,10 +31,39 @@ S.team=r[0].data;S.cust=r[1].data;S.hist=r[2].data;S.reqs=r[3]?r[3].data:[];me=S
 async function enter(uid){bz(1);try{const p=await sb.from('profiles').select(PCOLS).eq('id',uid).maybeSingle();if(p.error)throw p.error;
 if(!p.data||!p.data.is_active){await sb.auth.signOut();me=null;tt('This account is deactivated. Contact your Administrator.');return}
 me=p.data;if(me.role=='admin'){const k=await sb.rpc('get_my_invite_key');S.key=k.data||''}
-await sb.rpc('purge_old_history');await load()}catch(e){tt(em(e))}finally{bz(0);R()}}
-async function poll(){if(!me||me.role!='admin'||document.hidden||ui.m||ui.v!='home')return;
-try{const r=await sb.from('password_reset_requests').select('*').eq('used',false).gt('expires_at',new Date().toISOString()),k=x=>x.map(y=>y.id+y.attempts).join();
-if(!r.error&&k(r.data)!=k(S.reqs)){S.reqs=r.data;R()}}catch(e){}}
+await sb.rpc('purge_old_history');await load()}catch(e){tt(em(e))}finally{bz(0);R();if(me)startLive()}}
+/* ---------- live sync: Supabase Realtime + visibility + 15 s fallback; repaints in place, never closes a modal ---------- */
+let ch=null,li=null,lt=null,lv=0,sy=0,sq=0;
+const mxv=(a,k)=>a.reduce((m,x)=>x[k]>m?x[k]:m,'');
+const lstamp=()=>S.cust.length+'|'+mxv(S.cust,'updated_at')+'#'+S.hist.length+'|'+mxv(S.hist,'created_at');
+async function rstamp(){const q=await Promise.all([sb.from('customers').select('updated_at',{count:'exact'}).order('updated_at',{ascending:false}).limit(1),sb.from('follow_up_history').select('created_at',{count:'exact'}).order('created_at',{ascending:false}).limit(1)]),e=q.find(x=>x.error);if(e)throw e.error;
+return q[0].count+'|'+((q[0].data[0]||{}).updated_at||'')+'#'+q[1].count+'|'+((q[1].data[0]||{}).created_at||'')}
+async function loadSmall(){const q=[sb.from('profiles').select(PCOLS)];if(me.role=='admin')q.push(sb.from('password_reset_requests').select('*').eq('used',false).gt('expires_at',new Date().toISOString()));
+const r=await Promise.all(q),e=r.find(x=>x.error);if(e)throw e.error;S.team=r[0].data;S.reqs=r[1]?r[1].data:[];me=S.team.find(u=>u.id==me.id)||me}
+function paint(){const m=$('main');if(!me||!m||ui.v=='add')return;
+const t=document.createElement('template');t.innerHTML=ui.v=='home'?home():list();m.classList.add('nofx');
+if(ui.v=='home'){if(t.innerHTML!==m.innerHTML)m.innerHTML=t.innerHTML;return}
+['.tabs','.tw'].forEach(s=>{const n=t.content.querySelector(s),o=m.querySelector(s);if(n&&o&&n.outerHTML!==o.outerHTML){const l=o.scrollLeft;o.replaceWith(n);n.scrollLeft=l}});
+const a=m.querySelector('select[data-a="flt"]'),b=t.content.querySelector('select[data-a="flt"]');if(a&&b&&a.innerHTML!==b.innerHTML){a.innerHTML=b.innerHTML;a.value=ui.f}}
+async function forceOut(){await stopLive();try{await sb.auth.signOut()}catch(e){}me=null;ui.a='login';tt('This account is deactivated. Contact your Administrator.');R()}
+async function syncNow(force){if(!me)return;if(sy){sq=1;return}sy=1;
+try{let big=!!force;if(!big){try{big=(await rstamp())!==lstamp()}catch(e){big=false}}
+if(big)await load();else await loadSmall();
+if(!me)return;if(me.is_active===false){await forceOut();return}paint()}catch(e){}finally{sy=0}
+if(sq){sq=0;schedSync()}}
+function schedSync(){clearTimeout(lt);lt=setTimeout(()=>syncNow(true),300)}
+async function startLive(){const k=++lv;await stopLive();if(k!=lv||!me)return;
+try{const f='admin_id=eq.'+me.admin_id,c=sb.channel('tfu-live-sync');
+['customers','follow_up_history','profiles','password_reset_requests'].forEach(t=>c.on('postgres_changes',{event:'*',schema:'public',table:t,filter:f},()=>schedSync()));
+c.subscribe(s=>{if(s=='SUBSCRIBED')syncNow()});ch=c;
+li=setInterval(()=>{if(document.visibilityState=='visible')syncNow()},15000)}catch(e){}}
+async function stopLive(){clearInterval(li);clearTimeout(lt);li=lt=null;const c=ch;ch=null;if(c){try{await sb.removeChannel(c)}catch(e){}}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState!='visible'||!me)return;if(!ch||!/^(joined|joining)$/.test(ch.state))startLive();else syncNow()});
+addEventListener('online',()=>{if(!me)return;if(!ch||ch.state!='joined')startLive();else syncNow()});
+/* ---------- install buttons: hidden once the app is installed ---------- */
+function updateInstallVisibility(){let ins=false;try{ins=localStorage.getItem('tfu_pwa_installed')==='true'}catch(e){}
+const hide=window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true||ins;
+document.querySelectorAll('[data-a="inst"],[data-a="help"]').forEach(b=>{b.style.display=hide?'none':''})}
 /* ---------- views ---------- */
 function authV(){const a=ui.a,ad=ui.r=='a',bt=t=>`<p><button class="btn p" style="width:100%">${t}</button></p>`,bk=`<button type="button" class="lk" data-a="auth" data-v="login">← Back to login</button>`;
 const sw=`<div class="tabs"><button class="btn s ${ad?'on':''}" data-a="role" data-v="a">Administrator</button><button class="btn s ${ad?'':'on'}" data-a="role" data-v="e">Executive</button></div>`;let h;
@@ -62,7 +91,7 @@ return h+tbl(['Customer','Mobile','Last Purchase','Due Date','Status','Notes','R
 return`<tr><td data-l="Customer"><b>${esc(c.name)}</b><br><span class="mu">${esc(nm(c.exec_id)||'Unassigned')}</span></td><td data-l="Mobile">${fp(c.phone)}</td><td data-l="Purchased">${fd(c.last_purchase_date)}</td><td data-l="Due">${fd(c.follow_up_date)}</td><td data-l="Status">${o>0?`<span class="bd o">${o} day${o>1?'s':''} overdue</span>`:`<span class="bd ${o==0?'t':''}">${o==0?'Due today':'Upcoming'}</span>`}</td><td data-l="Notes">${esc(c.note)||'—'}</td><td data-l="Remarks">${esc(c.remarks)||'—'}</td><td class="ac"><a class="btn s" href="tel:+91${c.phone}">📞 Call</a><a class="btn s" target="_blank" rel="noopener" href="https://wa.me/91${c.phone}?text=${msg}">💬 WhatsApp</a><button class="btn s p" data-a="st" data-v="${c.id}">Update Status</button>${ad?`<button class="btn s" data-a="ra" data-v="${c.id}">Reassign</button>`:''}</td></tr>`}))}
 const prev=u=>`<h3>Preview &amp; Confirm (${u.length} rows)</h3>${tbl(['Customer Name','Mobile','Purchase Date','Notes',''],u.map((r,i)=>`<tr><td data-l="Name"><input data-i="${i}" data-k="n" value="${esc(r.n)}" class="${r.n?'':'bad'}"></td><td data-l="Mobile"><input data-i="${i}" data-k="p" value="${esc(r.p)}" class="${ph(r.p)?'':'bad'}"></td><td data-l="Date"><input type="date" data-i="${i}" data-k="d" value="${esc(r.d)}" class="${r.d?'':'bad'}"></td><td data-l="Notes"><input data-i="${i}" data-k="t" value="${esc(r.t)}" maxlength="500" placeholder="Optional note"></td><td class="ac"><button class="btn s d" data-a="rm" data-v="${i}">Delete</button></td></tr>`))}<p class="ac"><button class="btn p" data-a="saveall">Save All (${u.length})</button><button class="btn" data-a="cancelup">Cancel</button></p>`;
 const addV=()=>`<div class="card"><h3>Add a customer</h3><form data-f="man">${fld('Customer Name','name')}${PH()}<label>Last Purchase Date</label><input type="date" name="last" value="${TD()}" max="${TD()}"><label>Follow-up</label><select name="fu" data-a="fu"><option value="20">+20 Days</option><option value="30">+30 Days</option><option value="c">Custom Follow-Up Date…</option></select><input type="date" name="cd" id="cd" min="${TD()}" style="display:none;margin-top:6px"><label>Notes (optional)</label><textarea name="note" rows="2" maxlength="500" placeholder="Anything worth remembering about this customer"></textarea><p><button class="btn p">Save customer</button></p></form></div><div class="card"><h3>Upload PDF / Excel / CSV</h3><p class="mu">Files are read inside your browser and never uploaded; only the rows you confirm are saved to your team’s list. An optional “Notes” column is imported too.</p><div class="ac"><button class="btn s" data-a="sample">Download Sample Excel</button></div><label>Follow-up for this batch</label><select data-a="bf"><option value="20" ${ui.fu=='20'?'selected':''}>+20 Days</option><option value="30" ${ui.fu=='30'?'selected':''}>+30 Days</option><option value="c" ${ui.fu=='c'?'selected':''}>Custom Follow-Up Date…</option></select><input type="date" id="bc" data-a="bc" min="${TD()}" value="${esc(ui.cd)}" style="display:${ui.fu=='c'?'block':'none'};margin-top:6px"><p><input type="file" id="fl" accept=".pdf,.xlsx,.xls,.csv"></p>${ui.up?prev(ui.up):''}</div>`;
-function R(){const a=$('#app');$('#ib').hidden=matchMedia('(display-mode: standalone)').matches;
+function R(){const a=$('#app');updateInstallVisibility();
 $('#who').textContent=me?me.full_name+(me.role=='admin'?' · 🔑 '+S.key:''):'';$('#lo').hidden=!me;
 if(!me){a.innerHTML=authV();M();return}
 const nv=[['home',me.role=='admin'?'🏠 Dashboard':'🏠 Home'],['list','📋 Follow-Ups'],['add','➕ Add Customers']];
@@ -99,13 +128,13 @@ async man(d){const p=ph(d.phone),n=cl(d.name);if(!n||!p||!d.last)return tt('Ente
 const due=d.fu=='c'?d.cd:add(d.last,+d.fu);if(!due)return tt('Pick a follow-up date');
 const q=await sb.rpc('save_customers',{p_rows:[{name:n,phone:p,last:d.last,due,note:cl(d.note,500)}]});if(q.error)throw q.error;await load();
 tt(q.data.added?'Customer added':'Existing customer updated and reset to Pending');ui.v='list';ui.tab=due<TD()?'over':due==TD()?'today':'up';R()},
-async st(d){const c=S.cust.find(x=>x.id==ui.m.id),o=d.o,t=TD();if(!o)return tt('Choose an outcome');if(o=='cb'&&(!d.nd||d.nd<t))return tt('Pick a future follow-up date');
+async st(d){const c=S.cust.find(x=>x.id==ui.m.id),o=d.o,t=TD();if(!c||c.status!='pending'){ui.m=null;tt('A teammate already updated this follow-up.');paint();M();return}if(!o)return tt('Choose an outcome');if(o=='cb'&&(!d.nd||d.nd<t))return tt('Pick a future follow-up date');
 const q=await sb.rpc('update_follow_up',{p_customer_id:c.id,p_action:o,p_remarks:cl(d.rem),p_new_date:o=='cb'?d.nd:null});if(q.error)throw q.error;
 ui.m=null;await load();if(o=='lead')pop();tt('Status updated');R()},
 async ra(d){const q=await sb.rpc('reassign_customer',{p_customer_id:ui.m.id,p_exec_id:d.to});if(q.error)throw q.error;ui.m=null;await load();tt('Customer reassigned');R()},
 async rp(d){if(!pw6(d.pw))return;const e=S.team.find(x=>x.id==ui.m.id),q=await sb.rpc('admin_reset_executive_password',{p_exec_id:ui.m.id,p_new_password:d.pw});if(q.error)throw q.error;ui.m=null;tt('Password reset for '+e.full_name);R()}};
 const A={
-out(){sb.auth.signOut();me=null;ui.a='login';R()},role(v){ui.r=v;R()},auth(v){ui.a=v;R()},nav(v){ui.v=v;ui.up=null;R()},tab(v){ui.tab=v;R()},
+out(){stopLive();sb.auth.signOut();me=null;ui.a='login';R()},role(v){ui.r=v;R()},auth(v){ui.a=v;R()},nav(v){ui.v=v;ui.up=null;R()},tab(v){ui.tab=v;R()},
 copy(){const k=S.key,f=()=>tt('Copy blocked here. Your key is '+k);try{navigator.clipboard.writeText(k).then(()=>tt('Key '+k+' copied'),f)}catch(e){f()}},
 st(v){ui.m={t:'st',id:v};M()},ra(v){ui.m={t:'ra',id:v};M()},rp(v){ui.m={t:'rp',id:v};M()},help(){ui.m={t:'help'};M()},x(){ui.m=null;M()},
 inst(){dp?(dp.prompt(),dp.userChoice.then(()=>{dp=null})):A.help()},
@@ -135,10 +164,16 @@ document.addEventListener('change',e=>{const el=e.target,a=el.dataset.a;if(a=='f
 document.addEventListener('input',e=>{const el=e.target,k=el.dataset.k;if(k&&ui.up){ui.up[+el.dataset.i][k]=k=='d'?el.value:cl(el.value,k=='t'?500:120)}});
 document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,h=FH[f.dataset.f];if(h)run(()=>h(Object.fromEntries(new FormData(f))))});
 /* ---------- PWA: install prompt, offline banner, service worker ---------- */
-addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e});addEventListener('appinstalled',()=>{$('#ib').hidden=true});
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e;try{localStorage.removeItem('tfu_pwa_installed')}catch(x){}updateInstallVisibility()});
+addEventListener('appinstalled',()=>{dp=null;try{localStorage.setItem('tfu_pwa_installed','true')}catch(x){}updateInstallVisibility()});
+{const mq=window.matchMedia('(display-mode: standalone)');if(mq.addEventListener)mq.addEventListener('change',updateInstallVisibility);else if(mq.addListener)mq.addListener(updateInstallVisibility)}
+updateInstallVisibility();
 const net=()=>{$('#of').hidden=navigator.onLine};addEventListener('online',net);addEventListener('offline',net);net();
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+let upd=0;const applyUpdate=()=>{const t=((document.activeElement||{}).tagName||'');if(upd&&!ui.m&&!ui.up&&ui.v!='add'&&!/^(INPUT|TEXTAREA|SELECT)$/.test(t))location.reload()};
+if('serviceWorker' in navigator){const had=!!navigator.serviceWorker.controller;
+navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had){upd=1;applyUpdate()}});setInterval(applyUpdate,20000);
+addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(r=>document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible'){r.update().catch(()=>{});applyUpdate()}})).catch(()=>{}))}
 /* ---------- boot ---------- */
-sb.auth.onAuthStateChange(ev=>{if(ev=='PASSWORD_RECOVERY'){rec=true;me=null;ui.a='newpw';R()}else if(ev=='SIGNED_OUT'&&me){me=null;R()}});
+sb.auth.onAuthStateChange(ev=>{if(ev=='PASSWORD_RECOVERY'){rec=true;me=null;stopLive();ui.a='newpw';R()}else if(ev=='SIGNED_OUT'){stopLive();if(me){me=null;R()}}});
 (async()=>{$('#hl').innerHTML=LG;if(rec){ui.a='newpw';R();return}
-const s=await sb.auth.getSession();if(s.data.session)await enter(s.data.session.user.id);else R();setInterval(poll,15000)})();
+const s=await sb.auth.getSession();if(s.data.session)await enter(s.data.session.user.id);else R()})();
