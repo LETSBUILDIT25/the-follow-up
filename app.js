@@ -1,5 +1,13 @@
 const SB_URL='https://jajfytdszdbnjlvvturv.supabase.co',SB_KEY='sb_publishable_U_Ulz4Zcpxgr9_0K4oRwFA_17yInKNH';
-const sb=supabase.createClient(SB_URL,SB_KEY);
+/* v4.1: every PostgREST call that fails with "JWT expired" (PGRST303 / 401) refreshes the session once and is retried once */
+const cf=async(input,init)=>{const res=await fetch(input,init);
+if(res.status!=401||!String(input&&input.url||input).includes('/rest/v1/'))return res;
+let t='';try{t=await res.clone().text()}catch(e){}
+if(!/PGRST303|jwt expired/i.test(t))return res;
+const r=await refresh(),k=r&&r.data&&r.data.session&&r.data.session.access_token;
+if(!k){if(dead(r&&r.error))setTimeout(deadSession,0);return res}
+const h=new Headers(init&&init.headers);h.set('Authorization','Bearer '+k);return fetch(input,{...init,headers:h})};
+const sb=supabase.createClient(SB_URL,SB_KEY,{global:{fetch:cf}});
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const cl=(s,n=120)=>String(s??'').replace(/[<>\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
 const pad=n=>String(n).padStart(2,'0'),iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
@@ -30,7 +38,7 @@ if(me.role=='admin')q.push(sb.from('password_reset_requests').select('*').eq('us
 const r=await Promise.all(q),e=r.find(x=>x.error);if(e)throw e.error;
 S.team=r[0].data;S.cust=r[1].data;S.hist=r[2].data;S.reqs=r[3]?r[3].data:[];me=S.team.find(u=>u.id==me.id)||me}
 async function enter(uid){bz(1);try{const p=await sb.from('profiles').select(PCOLS).eq('id',uid).maybeSingle();if(p.error)throw p.error;
-if(!p.data||!p.data.is_active){await sb.auth.signOut();me=null;tt('This account is deactivated. Contact your Administrator.');return}
+if(!p.data||!p.data.is_active){try{await sb.auth.signOut({scope:'local'})}catch(e){}wipeTokens();me=null;tt('This account is deactivated. Contact your Administrator.');return}
 me=p.data;if(me.role=='admin'){const k=await sb.rpc('get_my_invite_key');S.key=k.data||''}
 await sb.rpc('purge_old_history');await load()}catch(e){tt(em(e))}finally{bz(0);R();if(me)startLive()}}
 /* ---------- live sync: Supabase Realtime + visibility + 15 s fallback; repaints in place, never closes a modal ---------- */
@@ -52,7 +60,7 @@ const t=document.createElement('template');t.innerHTML=qhtml(Q);qb.classList.add
 const n=t.content.querySelector('.tw'),o=qb.querySelector('.tw');
 if(n&&o){if(n.outerHTML!==o.outerHTML){const l=o.scrollLeft;o.replaceWith(n);n.scrollLeft=l}}else qb.innerHTML=t.innerHTML;
 const sel=m.querySelector('select[data-a="flt"]');if(sel){const x=document.createElement('template');x.innerHTML='<select>'+fopts()+'</select>';const ns=x.content.firstChild;if(sel.innerHTML!==ns.innerHTML){sel.innerHTML=ns.innerHTML;sel.value=ui.f}}}
-async function forceOut(){await stopLive();try{await sb.auth.signOut()}catch(e){}me=null;ui.a='login';tt('This account is deactivated. Contact your Administrator.');R()}
+async function forceOut(){await stopLive();try{await sb.auth.signOut({scope:'local'})}catch(e){}finally{wipeTokens()}me=null;ui.a='login';tt('This account is deactivated. Contact your Administrator.');R()}
 async function syncNow(force){if(!me)return;if(sy){sq=1;return}sy=1;
 try{let big=!!force;if(!big){try{big=(await rstamp())!==lstamp()}catch(e){big=false}}
 if(big)await load();else await loadSmall();
@@ -63,10 +71,22 @@ async function startLive(){const k=++lv;await stopLive();if(k!=lv||!me)return;
 try{const f='admin_id=eq.'+me.admin_id,c=sb.channel('tfu-live-sync');
 ['customers','follow_up_history','profiles','password_reset_requests'].forEach(t=>c.on('postgres_changes',{event:'*',schema:'public',table:t,filter:f},()=>schedSync()));
 c.subscribe(s=>{setLive(s=='SUBSCRIBED'?'ok':'wait');if(s=='SUBSCRIBED')syncNow()});ch=c;
-li=setInterval(()=>{if(document.visibilityState=='visible')syncNow()},15000)}catch(e){}}
+tick=Date.now();li=setInterval(()=>{if(document.visibilityState!='visible')return;const n=Date.now(),g=n-tick;tick=n;if(g>40000||lvs!='ok')wake(g>40000);else syncNow()},15000)}catch(e){}}
 async function stopLive(){clearInterval(li);clearTimeout(lt);li=lt=null;lvs='wait';const c=ch;ch=null;if(c){try{await sb.removeChannel(c)}catch(e){}}}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState!='visible'||!me)return;if(!ch||!/^(joined|joining)$/.test(ch.state))startLive();else syncNow()});
-addEventListener('online',()=>{if(!me)return;if(!ch||ch.state!='joined')startLive();else syncNow()});
+/* ---------- v4.1 session safeguards: wake refresh, token forwarding, local cleanup ---------- */
+let rfp=null,wk=0,lw=0,dying=0,tick=Date.now();
+const dead=e=>!!e&&(e.name=='AuthSessionMissingError'||/refresh_token|refresh token|session_not_found|session_expired/i.test((e.code||'')+' '+(e.message||''))||(e.name=='AuthApiError'&&[400,401,403].includes(e.status)));
+function wipeTokens(){try{Object.keys(localStorage).filter(k=>/^sb-.*-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k))}catch(e){}}
+function staleTokens(){try{Object.keys(localStorage).filter(k=>/^sb-.*-auth-token/.test(k)).forEach(k=>{let v=null;try{v=JSON.parse(localStorage.getItem(k))}catch(e){}if(!v||!v.expires_at||v.expires_at*1000<Date.now()+10000)localStorage.removeItem(k)})}catch(e){}}
+const refresh=()=>rfp||(rfp=sb.auth.refreshSession().then(r=>{if(r&&r.data&&r.data.session)sb.realtime.setAuth(r.data.session.access_token);return r},e=>({data:{},error:e})).then(r=>{rfp=null;return r}));
+async function deadSession(){if(dying)return;dying=1;try{stopLive();try{await sb.auth.signOut({scope:'local'})}catch(e){}wipeTokens();if(me){me=null;ui.a='login';R();tt('Your session expired. Please log in again.')}}finally{dying=0}}
+async function wake(force){if(!me||wk)return;if(!navigator.onLine){setLive();return}if(!force&&Date.now()-lw<10000)return;wk=1;lw=Date.now();
+try{const r=await refresh(),s=r&&r.data&&r.data.session;
+if(!s){if(dead(r&&r.error))await deadSession();return}
+sb.realtime.setAuth(s.access_token);if(!me)return;
+if(!ch||ch.state!='joined'||lvs!='ok')await startLive();else syncNow()}finally{wk=0}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible')wake()});
+addEventListener('online',()=>wake(true));addEventListener('focus',()=>wake());
 /* ---------- install buttons: hidden once the app is installed ---------- */
 function updateInstallVisibility(){let ins=false;try{ins=localStorage.getItem('tfu_pwa_installed')==='true'}catch(e){}
 const hide=window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true||ins;
@@ -124,10 +144,10 @@ else{el.className='';return}
 el.innerHTML='<div>'+h+'</div>';el.className='on'}
 /* ---------- form handlers (all writes go through Supabase RPCs) ---------- */
 const FH={
-async login(d){const p=ph(d.phone);if(!p||!d.pw)return tt('Invalid mobile number or password');
+async login(d){staleTokens();const p=ph(d.phone);if(!p||!d.pw)return tt('Invalid mobile number or password');
 const r=await sb.rpc('get_login_email_by_phone',{p_phone:p});if(r.error)throw r.error;if(!r.data)return tt('Invalid mobile number or password');
 const s=await sb.auth.signInWithPassword({email:r.data,password:d.pw});if(s.error)throw s.error;ui.v='cc';await enter(s.data.user.id)},
-async reg(d){const p=ph(d.phone),n=cl(d.name),ad=ui.r=='a';if(n.length<2||!p)return tt('Enter your name and a valid 10-digit Indian mobile number');if(!pw6(d.pw))return;
+async reg(d){staleTokens();const p=ph(d.phone),n=cl(d.name),ad=ui.r=='a';if(n.length<2||!p)return tt('Enter your name and a valid 10-digit Indian mobile number');if(!pw6(d.pw))return;
 const x=await sb.rpc('is_phone_registered',{p_phone:p});if(x.error)throw x.error;if(x.data)return tt('This mobile number is already registered');
 let email,meta={full_name:n,phone:p},jn='';
 if(ad){email=cl(d.email).toLowerCase();if(!/^\S+@\S+\.\S+$/.test(email))return tt('Enter a valid email address');meta.role='admin'}
@@ -135,11 +155,11 @@ else{const k=String(d.key||'').trim(),v=await sb.rpc('validate_invite_key',{p_ke
 const s=await sb.auth.signUp({email,password:d.pw,options:{data:meta}});if(s.error)throw s.error;
 if(!s.data.session)return tt('Check your email to confirm your account, then log in.');
 ui.v='cc';await enter(s.data.user.id);if(me)tt(ad?'Welcome! Your Invite Key is '+S.key:'Joined '+jn+'’s team')},
-async forgot(d){if(ui.r=='a'){const e=cl(d.email).toLowerCase();if(!/^\S+@\S+\.\S+$/.test(e))return tt('Enter a valid email address');
+async forgot(d){staleTokens();if(ui.r=='a'){const e=cl(d.email).toLowerCase();if(!/^\S+@\S+\.\S+$/.test(e))return tt('Enter a valid email address');
 const r=await sb.auth.resetPasswordForEmail(e,{redirectTo:location.origin+location.pathname});if(r.error)throw r.error;return tt('If that email is registered, a reset link is on its way.')}
 const r=await sb.rpc('request_executive_reset_otp',{p_phone:ph(d.phone)});if(r.error)throw r.error;
 if(!r.data)return tt('No active Executive found with that mobile number');tt('OTP sent. Ask your Administrator for it (valid 15 minutes).');ui.a='reset';R()},
-async reset(d){if(!pw6(d.pw))return;const r=await sb.rpc('verify_and_reset_executive_password',{p_phone:ph(d.phone),p_otp:String(d.otp).trim(),p_new_password:d.pw});if(r.error)throw r.error;const j=r.data;
+async reset(d){staleTokens();if(!pw6(d.pw))return;const r=await sb.rpc('verify_and_reset_executive_password',{p_phone:ph(d.phone),p_otp:String(d.otp).trim(),p_new_password:d.pw});if(r.error)throw r.error;const j=r.data;
 if(j.ok){tt('Password reset. Please log in.');ui.a='login';return R()}
 tt({no_valid_otp:'No valid OTP. Request a new one.',short_password:'Password must be at least 6 characters',locked:'Too many attempts. Request a new OTP.',wrong_otp:'Wrong OTP ('+j.attempts_left+' attempts left)'}[j.error]||'Could not reset the password')},
 async newpw(d){if(!pw6(d.pw))return;const r=await sb.auth.updateUser({password:d.pw});if(r.error)throw r.error;rec=false;history.replaceState(null,'',location.pathname);tt('Password updated.');ui.a='login';ui.v='cc';await enter(r.data.user.id)},
@@ -153,7 +173,7 @@ if(o=='lead'){party(c.name);await load();paint(1);setTimeout(()=>{if(ui.m&&ui.m.
 async ra(d){const q=await sb.rpc('reassign_customer',{p_customer_id:ui.m.id,p_exec_id:d.to});if(q.error)throw q.error;ui.m=null;M();await load();paint(1);tt('Customer reassigned')},
 async rp(d){if(!pw6(d.pw))return;const e=S.team.find(x=>x.id==ui.m.id),q=await sb.rpc('admin_reset_executive_password',{p_exec_id:ui.m.id,p_new_password:d.pw});if(q.error)throw q.error;ui.m=null;M();tt('Password reset for '+e.full_name)}};
 const A={
-out(){stopLive();sb.auth.signOut();me=null;ui.a='login';R()},role(v){ui.r=v;R()},auth(v){ui.a=v;R()},nav(v){ui.v=v;ui.up=null;R()},tab(v){ui.tab=v;drawQ()},
+async out(){stopLive();try{await sb.auth.signOut({scope:'local'})}catch(e){}finally{wipeTokens();me=null;ui.a='login';R()}},role(v){ui.r=v;R()},auth(v){ui.a=v;R()},nav(v){ui.v=v;ui.up=null;R()},tab(v){ui.tab=v;drawQ()},
 copy(){const k=S.key,f=()=>tt('Copy blocked here. Your key is '+k);try{navigator.clipboard.writeText(k).then(()=>tt('Key '+k+' copied'),f)}catch(e){f()}},
 st(v){ui.m={t:'st',id:v};M()},ra(v){ui.m={t:'ra',id:v};M()},rp(v){ui.m={t:'rp',id:v};M()},help(){ui.m={t:'help'};M()},x(){ui.m=null;M()},
 inst(){dp?(dp.prompt(),dp.userChoice.then(()=>{dp=null})):A.help()},
@@ -194,6 +214,6 @@ if('serviceWorker' in navigator){const had=!!navigator.serviceWorker.controller;
 navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had){upd=1;applyUpdate()}});setInterval(applyUpdate,20000);
 addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(r=>document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible'){r.update().catch(()=>{});applyUpdate()}})).catch(()=>{}))}
 /* ---------- boot ---------- */
-sb.auth.onAuthStateChange(ev=>{if(ev=='PASSWORD_RECOVERY'){rec=true;me=null;stopLive();ui.a='newpw';R()}else if(ev=='SIGNED_OUT'){stopLive();if(me){me=null;R()}}});
+sb.auth.onAuthStateChange((ev,s)=>{if(ev=='PASSWORD_RECOVERY'){rec=true;me=null;stopLive();ui.a='newpw';R()}else if(ev=='TOKEN_REFRESHED'){if(s&&s.access_token)sb.realtime.setAuth(s.access_token)}else if(ev=='SIGNED_OUT'){stopLive();if(me){me=null;R()}}});
 (async()=>{$('#hl').innerHTML=LG;if(rec){ui.a='newpw';R();return}
 const s=await sb.auth.getSession();if(s.data.session)await enter(s.data.session.user.id);else R()})();

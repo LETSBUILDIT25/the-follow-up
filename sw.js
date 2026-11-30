@@ -1,7 +1,7 @@
 /* The Follow Up service worker: caches the app shell for offline start and PWA install.
    Supabase API traffic is never cached or intercepted. Bump CACHE_NAME on every release so
    installed phones and desktop PWAs pick up the update (skipWaiting + clients.claim). */
-const CACHE_NAME = 'the-follow-up-v4';
+const CACHE_NAME = 'the-follow-up-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json'];
 const CDN = /(^|\.)(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)$/;
 
