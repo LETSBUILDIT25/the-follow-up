@@ -221,4 +221,9 @@ td.at{font-size:12px}
 .lk3{display:flex;flex-direction:column;gap:4px;margin:6px 0}.lk3 div{display:flex;align-items:center;gap:8px;padding:7px 9px;background:#FAF7F0;border:1px solid var(--bd);border-radius:8px;font-weight:600}
 @media(min-width:768px){.br{flex:none}}
 @media(max-width:767px){header>.br{order:1}header>.btn{order:2}#who{order:3;flex:1 1 100%}.nums,.nm{align-items:flex-end;justify-content:flex-end}}
+/* ===== v8: next follow-up picker and Completed History toolbar ===== */
+.hf{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-2px 0 10px;padding:8px 10px;background:#FAF7F0;border:1px solid var(--bd);border-radius:10px}
+.hf .hl{margin:0 2px 0 0;font-size:12px;font-weight:700;color:var(--mu)}.hf select{width:auto;max-width:200px}.hf .mu{margin-left:auto}
+.nxs{display:flex;width:100%}.nxs button{flex:1;padding:7px 4px;font-size:12px}
+@media(max-width:767px){.hf .mu{margin-left:0;flex:1 1 100%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
